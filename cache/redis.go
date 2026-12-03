@@ -21,6 +21,10 @@ type (
 		Del(ctx context.Context, key string) error
 		Exist(ctx context.Context, key string) (bool, error)
 		Incr(ctx context.Context, key string) (int64, error)
+		// IncrExpire increments key by 1 and, when the new value is 1 (the key
+		// was just created), sets its TTL, atomically in one round trip. Later
+		// calls never reset the TTL.
+		IncrExpire(ctx context.Context, key string, ttlSeconds int) (int64, error)
 
 		Close(ctx context.Context) error
 	}
@@ -94,6 +98,20 @@ func (c Cache) Exist(ctx context.Context, key string) (bool, error) {
 // Incr increment the value for key by 1, return new value and error
 func (c Cache) Incr(ctx context.Context, key string) (int64, error) {
 	return c.rdb.Incr(ctx, key).Result()
+}
+
+// incrExpireScript is INCR, then EXPIRE only when the key was just created.
+var incrExpireScript = redis.NewScript(`
+local n = redis.call('INCR', KEYS[1])
+if n == 1 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return n`)
+
+// IncrExpire increments the value for key by 1 and sets the TTL in seconds
+// when the key is new, in one atomic script. It returns the new value.
+func (c Cache) IncrExpire(ctx context.Context, key string, ttlSeconds int) (int64, error) {
+	return incrExpireScript.Run(ctx, c.rdb, []string{key}, ttlSeconds).Int64()
 }
 
 func (c Cache) Close(ctx context.Context) error {
